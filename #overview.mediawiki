@@ -1,0 +1,190 @@
+= EasyEdit =
+
+== Overview ==
+'''EasyEdit''' is a hybrid-mode terminal text editor written entirely in Go. It supports Insert mode (type-as-you-expect) and Command mode (<code>:</code>-prefixed commands inspired by classic vi/ex lineage). The editor runs in any terminal emulator on Windows, Linux, and macOS.
+
+'''GitHub:''' [https://github.com/0xA672/Easyedit github.com/0xA672/Easyedit]
+
+=== Vibe Coding Experiment ===
+EasyEdit is first and foremost an experiment in '''Vibe Coding''' — every line of application code is authored by an AI agent. Human contributors are allowed to write documentation, configuration files, and CI pipelines only. The experiment aims to answer:
+
+* Can a non-trivial system be built entirely through agent-generated code?
+* How readable, maintainable, and correct is agent-written software?
+* What architectures emerge when agents drive the implementation?
+
+All contributing models are recorded in the [[#Model Wall|Model Signature Wall]].
+
+== Architecture ==
+
+=== Layered Structure ===
+The codebase is organised into five packages under a thin <code>main.go</code> entry point:
+
+<pre>
+main.go              Entry: argument parsing, editor lifecycle
+├── ui/editor.go     Terminal loop, event dispatch, rendering
+├── document/        Gap buffer, undo/redo, encoding detection
+├── highlight/       Chroma-based syntax highlighting
+├── command/         Ex-mode command parser / executor
+└── config/          TOML configuration loader
+</pre>
+
+=== Event Loop (ui/editor.go) ===
+The editor runs a single-threaded event loop via tcell’s <code>screen.PollEvent()</code>. Events are dispatched as follows:
+
+* keyboard events → mode-specific handler (Insert / Command / Search / Replace)
+* mouse events → cursor repositioning, scroll
+* resize events → screen redraw
+
+'''Four operating modes:'''
+* <code>Insert</code> — Direct text input with auto-pairing (<code>(</code> → <code>()</code>), auto-indent on Enter, bracket matching.
+* <code>Command</code> — Triggered by <code>:</code>. Reads a line from the user, parses it via <code>command.Parse()</code>, then executes via registered callbacks.
+* <code>Search</code> — Triggered by Ctrl+F. Incremental search with regex toggling (Ctrl+R) and case sensitivity (Ctrl+C).
+* <code>Replace</code> — Triggered by Ctrl+H. Two-line input (find / replace) with Tab to switch between fields.
+
+=== Rendering Pipeline ===
+Each frame is redrawn from scratch (no double-buffer caching) because terminal cells are cheap to write and the screen is typically ≤ 200 rows:
+# Clear screen
+# Draw line numbers (if <code>show_line_num</code> enabled)
+# For each visible line:
+## Fetch line text from gap buffer
+## If soft-wrap enabled, decompose into sub-lines
+## Apply syntax highlighting tokens
+## Apply selection highlight (if cursor is selecting)
+# Draw status bar (file path, modified flag, cursor position, mode)
+# Draw search/replace overlay (if active)
+
+Rendering is O(lines × screen_width). For files > 50 MB the initial render may take several hundred milliseconds, but scrolling is O(visible_lines) because only new rows are recomputed (the terminal scrolls physical lines on its own).
+
+== Data Structures — Gap Buffer ==
+
+=== Motivation ===
+A text editor’s core data structure must support fast insert and delete at the cursor position. EasyEdit uses a '''Gap Buffer''':
+
+<pre>
+struct GapBuffer {
+    buf      []rune   // contiguous rune slice
+    gapStart int      // first index of the gap
+    gapEnd   int      // first index AFTER the gap
+}
+</pre>
+
+=== How It Works ===
+The buffer is split into three conceptual regions:
+
+ [data before cursor] [gap — empty space] [data after cursor]
+
+When the cursor moves, the gap is shifted by copying runes from one side to the other (memmove). When text is inserted, it is written into the gap, shrinking it. When text is deleted, the gap expands by including the deleted characters.
+
+=== Complexity ===
+* Insert at cursor: '''O(1)''' amortised (fast-path: gap is already adjacent)
+* Delete at cursor: '''O(1)''' (gap expands by 1)
+* Move gap: '''O(min(dist_left, dist_right))''' — memmove the shorter side
+* Access line N: '''O(n)''' — must scan for newlines
+* Grow buffer: '''O(n)''' — 2× reallocation when gap is exhausted
+
+=== Why Not a Rope? ===
+In practice, the bottleneck is terminal rendering and syntax highlighting, not text mutation. A gap buffer is simpler, has less pointer-chasing, and performs well for files up to dozens of megabytes. A future version may use a '''Chunked Gap Buffer''' that partitions large files into 1 MB segments, keeping per-chunk O(1) gap operations while bounding per-line scans.
+
+== Component Details ==
+
+=== Undo / Redo (document/undo.go) ===
+Implements the Command Pattern with automatic merge of adjacent operations of the same type:
+
+* record types: <code>UndoInsert</code>, <code>UndoDelete</code>, <code>UndoReplace</code>
+* merge policy: two consecutive Insert steps into the same run are merged into one step
+* stack limit: configurable (default 100), oldest entries evicted
+* redo clearing: any new operation after an undo clears the redo stack (standard behaviour)
+
+=== Syntax Highlighting (highlight/highlight.go) ===
+Wrapper around Chroma v2:
+
+* Lexer selection: file extension → Chroma lexer map
+* Colour theme: built-in Monokai palette mapped to tcell colours
+* Caching: token output is cached and invalidated only when the document content changes (dirty flag)
+* Resistant to partial tokens: even for malformed source code, Chroma returns sensible fallback tokens
+
+Supported languages: Go, Rust, Python, JavaScript, TypeScript, JSX, TSX, JSON, YAML, TOML, HTML, CSS, Shell, Markdown, Java, C, C++, Ruby, and '''200+''' others via Chroma’s lexer catalogue.
+
+=== Encoding Detection (document/encoding.go) ===
+When opening a file, EasyEdit auto-detects the character encoding:
+# Check for BOM (Byte Order Mark)
+# Try UTF-8 validity; if valid, treat as UTF-8
+# Try GBK (most common Chinese encoding)
+# Try Big5, Shift_JIS, EUC-JP, EUC-KR
+# Fallback to ISO-8859-1 (Latin-1)
+
+The detected encoding is stored and used when saving, so round-trips preserve the original encoding.
+
+=== Command Parser (command/command.go) ===
+Parses <code>:</code> commands with a state-machine approach:
+
+* <code>:q</code> — quit (confirm if modified)
+* <code>:q!</code> — force quit (no confirm)
+* <code>:w</code> — save
+* <code>:w <path></code> — save as
+* <code>:wq</code> — save and quit
+* <code>:e <path></code> — open file
+* <code>:42</code> — jump to line 42
+* <code>:%s/old/new/g</code> — replace all in document
+* <code>:3,5s/old/new</code> — replace first match in lines 3-5
+* <code>:10,20d</code> — delete lines 10-20
+* <code>:set nu</code> / <code>:set nonu</code> — toggle line numbers
+* <code>:set wrap</code> / <code>:set nowrap</code> — toggle soft wrap
+* <code>:uninstall</code> — remove editor binary, config, and backups
+
+=== Configuration (config/config.go) ===
+TOML file auto-loaded from platform-specific locations:
+
+* Windows: <code>%APPDATA%/easyedit/config.toml</code>
+* Linux: <code>~/.easyedit.toml</code>
+* macOS: <code>~/.easyedit.toml</code>
+
+Configurable keys include theme colours, key bindings, tab width, auto-indent, soft-wrap, undo limit, and backup behaviour.
+
+=== Clipboard Integration ===
+Uses the [https://github.com/atotto/clipboard github.com/atotto/clipboard] library to interface with the system clipboard:
+
+* Windows: user32 API
+* Linux: xclip / xsel / wl-clipboard
+* macOS: pbcopy / pbpaste
+
+== Model Wall ==
+Every AI model that has contributed code or architecture to EasyEdit.
+
+{| class="wikitable"
+|-
+! Model !! Provider !! Contribution
+|-
+| deepseek-v4-flash || DeepSeek || Core code, README, project setup, wiki
+|-
+| Qwen3.5 || Alibaba || Code review and maintenance
+|}
+
+''Add your model! Submit a PR or open an issue with the agent name and scope of contribution.''
+
+== Roadmap ==
+
+'''Short-term'''
+* Snippet / macro recording
+* Multi-cursor editing
+* File tree sidebar (embedded TUI)
+
+'''Medium-term'''
+* Chunked Gap Buffer for files > 50 MB
+* LSP integration (go-to-definition, hover, completion)
+* Git gutter (diff markers in line-number area)
+
+'''Long-term'''
+* Plugin system (wasm-based?)
+* Embedded terminal pane
+* Split panes / tabs
+
+== Dependencies ==
+* [https://github.com/gdamore/tcell/v2 github.com/gdamore/tcell/v2] — Terminal screen / event handling
+* [https://github.com/alecthomas/chroma/v2 github.com/alecthomas/chroma/v2] — Syntax highlighting
+* [https://github.com/atotto/clipboard github.com/atotto/clipboard] — System clipboard access
+* [https://github.com/BurntSushi/toml github.com/BurntSushi/toml] — TOML config parsing
+* [https://github.com/mattn/go-runewidth github.com/mattn/go-runewidth] — Character width for CJK
+
+== License ==
+MIT — see the LICENSE file in the repository root.

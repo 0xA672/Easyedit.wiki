@@ -102,7 +102,7 @@ On Windows, this generates <code>easyedit.exe</code>.
 '''Minimum Go Version:''' Go 1.25+ (<code>go 1.25.0</code> declared in go.mod)
 
 <div style="border-left: 4px solid #d29922; background: #161b22; padding: 12px 16px; margin: 16px 0;">
-⚠️ Go 1.25 is currently in pre-release. You can also use gotip or wait for the official release. Earlier versions might compile with just Go 1.21+.
+Go 1.25 is currently in pre-release. You can also use gotip or wait for the official release. Earlier versions might compile with just Go 1.21+.
 </div>
 
 == <span id="quickstart"></span>Quick Start ==
@@ -230,7 +230,7 @@ Press <code>:</code> to enter command mode. Type commands in the bottom status b
 |}
 
 <div style="border-left: 4px solid #d29922; background: #161b22; padding: 12px 16px; margin: 16px 0;">
-⚠️ <code>:uninstall</code> is a dangerous command — it removes the editor executable and all config files. On Windows, it uses a BAT script for delayed deletion; on Linux/macOS, it uses <code>nohup + sleep + rm</code>.
+<code>:uninstall</code> is a dangerous command — it removes the editor executable and all config files. On Windows, it uses a BAT script for delayed deletion; on Linux/macOS, it uses <code>nohup + sleep + rm</code>.
 </div>
 
 == <span id="config"></span>Configuration ==
